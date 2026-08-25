@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kuzatuv Tizimi</title>
+    <link href='https://unpkg.com/boxicons@2.1.4/css/boxicons.min.css' rel='stylesheet'>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <div class="container">
+        <div class="glass-card">
+            <div class="logo">
+                <i class='bx bx-shield'></i>
+                <span>Kuzatuv</span>
+            </div>
+
+            <h1>Xush kelibsiz</h1>
+            <p class="subtitle">Tizimga kiring yoki ro'yxatdan o'ting</p>
+
+            {% if error %}
+            <div class="alert alert-error">
+                <i class='bx bx-error-circle'></i>
+                {{ error }}
+            </div>
+            {% endif %}
+
+            {% if success %}
+            <div class="alert alert-success">
+                <i class='bx bx-check-circle'></i>
+                {{ success }}
+            </div>
+            {% endif %}
+
+            <form action="/login" method="POST" id="loginForm">
+                <div class="input-group">
+                    <i class='bx bxs-user'></i>
+                    <input type="text" name="username" placeholder="Username" required>
+                </div>
+
+                <div class="input-group">
+                    <i class='bx bxs-lock-alt'></i>
+                    <input type="password" name="password" placeholder="Password" required>
+                </div>
+
+                <button type="submit" class="btn-primary">
+                    <i class='bx bx-log-in'></i>
+                    Kirish
+                </button>
+            </form>
+
+            <div class="divider">
+                <span>yoki</span>
+            </div>
+
+            <button class="btn-secondary" onclick="showRegister()">
+                <i class='bx bx-user-plus'></i>
+                Ro'yxatdan o'tish
+            </button>
+
+            <div id="registerForm" style="display: none; margin-top: 20px;">
+                <form action="/register" method="POST">
+                    <div class="input-group">
+                        <i class='bx bxs-user'></i>
+                        <input type="text" name="username" placeholder="Username" required>
+                    </div>
+                    <div class="input-group">
+                        <i class='bx bxs-lock-alt'></i>
+                        <input type="password" name="password" placeholder="Password" required>
+                    </div>
+                    <div class="input-group">
+                        <i class='bx bxs-check-shield'></i>
+                        <input type="password" name="confirm_password" placeholder="Confirm Password" required>
+                    </div>
+                    <button type="submit" class="btn-primary">
+                        <i class='bx bx-user-plus'></i>
+                        Ro'yxatdan o'tish
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        function showRegister() {
+            document.getElementById('loginForm').style.display = 'none';
+            document.getElementById('registerForm').style.display = 'block';
+            document.querySelector('.btn-secondary').style.display = 'none';
+            document.querySelector('.divider').style.display = 'none';
+            document.querySelector('.subtitle').textContent = 'Yangi hisob yarating';
+        }
+    </script>
+</body>
+</html>
