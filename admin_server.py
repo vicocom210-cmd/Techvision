@@ -20,9 +20,31 @@ app.secret_key = 'sizning_maxfiy_kalitingiz_2026'
 socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading')
 
 
-# ==================== VAQT ====================
+# ==================== VAQT FUNKSIYALARI ====================
 def get_uzbek_time():
+    """Hozirgi O'zbekiston vaqtini qaytaradi"""
     return datetime.now(timezone.utc) + timedelta(hours=5)
+
+
+def format_uzbek_time(dt):
+    """Vaqtni O'zbekiston vaqtida formatlaydi"""
+    if dt is None:
+        return None
+    try:
+        if isinstance(dt, str):
+            if 'Z' in dt:
+                dt = datetime.fromisoformat(dt.replace('Z', '+00:00'))
+            else:
+                dt = datetime.fromisoformat(dt)
+
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+
+        uzbek_dt = dt.astimezone(timezone(timedelta(hours=5)))
+        return uzbek_dt.strftime('%Y-%m-%d %H:%M:%S')
+    except Exception as e:
+        logger.error(f"Vaqtni formatlashda xatolik: {e}")
+        return str(dt)
 
 
 # ==================== MA'LUMOTLAR BAZASI ====================
@@ -30,7 +52,7 @@ def init_db():
     conn = sqlite3.connect('kuzatuv.db')
     c = conn.cursor()
 
-    # users jadvali - created_at uchun O'zbekiston vaqti
+    # users jadvali
     c.execute('''CREATE TABLE IF NOT EXISTS users
     (
         id
@@ -57,7 +79,7 @@ def init_db():
                  ))
         )''')
 
-    # activities jadvali - start_time uchun O'zbekiston vaqti
+    # activities jadvali
     c.execute('''CREATE TABLE IF NOT EXISTS activities
     (
         id
@@ -90,7 +112,7 @@ def init_db():
                  )
         )''')
 
-    # detailed_activities jadvali - created_at uchun O'zbekiston vaqti
+    # detailed_activities jadvali
     c.execute('''CREATE TABLE IF NOT EXISTS detailed_activities
     (
         id
@@ -145,6 +167,7 @@ def init_db():
                  )
         )''')
 
+    # Admin foydalanuvchini yaratish
     c.execute("SELECT * FROM users WHERE username='admin'")
     if not c.fetchone():
         c.execute(
@@ -155,7 +178,78 @@ def init_db():
     conn.close()
 
 
+# Eski ma'lumotlardagi vaqtlarni tuzatish
+def fix_old_timestamps():
+    """Eski loglardagi vaqtlarni tuzatish (5 soat orqaga)"""
+    try:
+        conn = sqlite3.connect('kuzatuv.db')
+        c = conn.cursor()
+
+        # activities jadvalidagi vaqtlarni tuzatish
+        c.execute("SELECT id, start_time FROM activities WHERE start_time IS NOT NULL")
+        rows = c.fetchall()
+        fixed_count = 0
+
+        for row in rows:
+            try:
+                if row[1]:
+                    old_time_str = row[1]
+                    # Vaqtni parse qilish
+                    if 'T' in old_time_str:
+                        old_time = datetime.fromisoformat(old_time_str.replace('Z', '+00:00'))
+                    else:
+                        old_time = datetime.strptime(old_time_str, '%Y-%m-%d %H:%M:%S')
+                        old_time = old_time.replace(tzinfo=timezone.utc)
+
+                    # O'zbekiston vaqtiga o'tkazish (agar UTC bo'lsa)
+                    uzbek_time = old_time.astimezone(timezone(timedelta(hours=5)))
+                    new_time_str = uzbek_time.strftime('%Y-%m-%d %H:%M:%S')
+
+                    c.execute("UPDATE activities SET start_time = ? WHERE id = ?", (new_time_str, row[0]))
+                    fixed_count += 1
+            except Exception as e:
+                logger.error(f"Vaqtni tuzatishda xatolik (activity {row[0]}): {e}")
+
+        # detailed_activities jadvalidagi vaqtlarni tuzatish
+        c.execute("SELECT id, session_start, session_end, created_at FROM detailed_activities")
+        rows = c.fetchall()
+        fixed_detailed = 0
+
+        for row in rows:
+            try:
+                for col_idx, col_name in [(1, 'session_start'), (2, 'session_end'), (3, 'created_at')]:
+                    if row[col_idx]:
+                        old_time_str = row[col_idx]
+                        if 'T' in old_time_str:
+                            old_time = datetime.fromisoformat(old_time_str.replace('Z', '+00:00'))
+                        else:
+                            old_time = datetime.strptime(old_time_str, '%Y-%m-%d %H:%M:%S')
+                            old_time = old_time.replace(tzinfo=timezone.utc)
+
+                        uzbek_time = old_time.astimezone(timezone(timedelta(hours=5)))
+                        new_time_str = uzbek_time.strftime('%Y-%m-%d %H:%M:%S')
+
+                        c.execute(f"UPDATE detailed_activities SET {col_name} = ? WHERE id = ?",
+                                  (new_time_str, row[0]))
+                        fixed_detailed += 1
+            except Exception as e:
+                logger.error(f"Vaqtni tuzatishda xatolik (detailed {row[0]}): {e}")
+
+        conn.commit()
+        conn.close()
+
+        logger.info(f"✅ Eski loglar tuzatildi: {fixed_count} ta activity, {fixed_detailed} ta detailed_activity")
+        return True
+    except Exception as e:
+        logger.error(f"❌ Eski loglarni tuzatishda xatolik: {e}")
+        return False
+
+
 init_db()
+
+# Eski loglarni tuzatish
+logger.info("🔧 Eski loglardagi vaqtlar tuzatilmoqda...")
+fix_old_timestamps()
 
 
 # ==================== DEKORATORLAR ====================
@@ -188,16 +282,12 @@ def admin_required(f):
 
 # ==================== ONLINE HOLAT FUNKSIYASI ====================
 def get_user_online_status(user_id, last_activity_minutes=5):
-    """
-    Foydalanuvchi onlinemi yoki offlinemi tekshiradi.
-    Oxirgi 5 daqiqa ichida ma'lumot yuborgan bo'lsa - online deb hisoblanadi.
-    """
+    """Foydalanuvchi onlinemi yoki offlinemi tekshiradi"""
     try:
         conn = sqlite3.connect('kuzatuv.db')
         c = conn.cursor()
 
-        # Oxirgi faollik vaqtini tekshirish
-        cutoff_time = (datetime.now() - timedelta(minutes=last_activity_minutes)).strftime('%Y-%m-%d %H:%M:%S')
+        cutoff_time = (get_uzbek_time() - timedelta(minutes=last_activity_minutes)).strftime('%Y-%m-%d %H:%M:%S')
 
         c.execute("""
                   SELECT MAX(start_time)
@@ -209,9 +299,7 @@ def get_user_online_status(user_id, last_activity_minutes=5):
         result = c.fetchone()
         conn.close()
 
-        if result and result[0]:
-            return True  # Online
-        return False  # Offline
+        return bool(result and result[0])
     except Exception as e:
         logger.error(f"❌ Online status tekshirishda xatolik: {e}")
         return False
@@ -219,21 +307,16 @@ def get_user_online_status(user_id, last_activity_minutes=5):
 
 # ==================== AVTOMATIK TOZALASH FUNKSIYASI ====================
 def delete_old_data(days_to_keep=1):
-    """
-    1 kundan (yoki belgilangan kundan) eski ma'lumotlarni o'chiradi
-    """
+    """1 kundan eski ma'lumotlarni o'chiradi"""
     try:
         conn = sqlite3.connect('kuzatuv.db')
         c = conn.cursor()
 
-        # Eski ma'lumotlarni o'chirish vaqti (O'zbekiston vaqtida)
-        cutoff_date = (datetime.now() - timedelta(days=days_to_keep)).strftime('%Y-%m-%d %H:%M:%S')
+        cutoff_date = (get_uzbek_time() - timedelta(days=days_to_keep)).strftime('%Y-%m-%d %H:%M:%S')
 
-        # 1. activities jadvalidan eski ma'lumotlarni o'chirish
         c.execute("DELETE FROM activities WHERE start_time < ?", (cutoff_date,))
         deleted_activities = c.rowcount
 
-        # 2. detailed_activities jadvalidan eski ma'lumotlarni o'chirish
         c.execute("DELETE FROM detailed_activities WHERE created_at < ?", (cutoff_date,))
         deleted_detailed = c.rowcount
 
@@ -241,8 +324,7 @@ def delete_old_data(days_to_keep=1):
         conn.close()
 
         logger.info(
-            f"🗑️ TOZALANDI: {deleted_activities} ta activity va {deleted_detailed} ta detailed_activity o'chirildi (oldingi {days_to_keep} kundan eskilari)")
-
+            f"🗑️ TOZALANDI: {deleted_activities} ta activity va {deleted_detailed} ta detailed_activity o'chirildi")
         return {
             'deleted_activities': deleted_activities,
             'deleted_detailed': deleted_detailed,
@@ -254,30 +336,20 @@ def delete_old_data(days_to_keep=1):
 
 
 def auto_cleanup_scheduler():
-    """
-    Har 24 soatda avtomatik tozalashni ishga tushiradi
-    """
+    """Har 24 soatda avtomatik tozalash"""
     while True:
         try:
-            # Har kuni soat 00:00 da tozalash
             now = datetime.now()
-            # Ertangi 00:00 ni hisoblash
             next_run = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
             sleep_seconds = (next_run - now).total_seconds()
 
-            logger.info(
-                f"⏰ Navbatdagi tozalash: {next_run.strftime('%Y-%m-%d %H:%M:%S')} ({sleep_seconds / 3600:.1f} soatdan keyin)")
-
-            # Ertangi 00:00 gacha kutish
+            logger.info(f"⏰ Navbatdagi tozalash: {next_run.strftime('%Y-%m-%d %H:%M:%S')}")
             time.sleep(sleep_seconds)
 
-            # Tozalashni ishga tushirish
             logger.info("🧹 Avtomatik tozalash boshlandi...")
             result = delete_old_data(days_to_keep=1)
-
             if result:
                 logger.info(f"✅ Tozalash tugadi: {result}")
-
         except Exception as e:
             logger.error(f"❌ Scheduler xatoligi: {e}")
             time.sleep(3600)
@@ -2058,19 +2130,8 @@ def admin_panel():
 
     users = []
     for r in c.fetchall():
-        # created_at vaqtini O'zbekiston vaqtiga o'tkazish
-        created_at = r[2]
-        if created_at:
-            try:
-                dt = datetime.fromisoformat(created_at.replace('Z', '+00:00'))
-                dt = dt.astimezone(timezone(timedelta(hours=5)))
-                created_at = dt.strftime('%Y-%m-%d %H:%M:%S')
-            except:
-                pass
-
-        # Online/Offline holatini tekshirish
+        created_at = format_uzbek_time(r[2])
         is_online = get_user_online_status(r[0])
-
         users.append({
             'id': r[0],
             'username': r[1],
@@ -2093,15 +2154,7 @@ def admin_panel():
                          ORDER BY start_time DESC LIMIT 100''', (selected_user_id,))
             activities = []
             for a in c.fetchall():
-                # start_time vaqtini O'zbekiston vaqtiga o'tkazish
-                start_time = a[3]
-                if start_time:
-                    try:
-                        dt = datetime.fromisoformat(start_time.replace('Z', '+00:00'))
-                        dt = dt.astimezone(timezone(timedelta(hours=5)))
-                        start_time = dt.strftime('%Y-%m-%d %H:%M:%S')
-                    except:
-                        pass
+                start_time = format_uzbek_time(a[3])
                 activities.append({
                     'app_name': a[0] or 'Noma\'lum',
                     'window_title': a[1] or '',
@@ -2124,10 +2177,11 @@ def user_profile():
     user = c.fetchone()
     c.execute("SELECT COUNT(*) FROM activities WHERE user_id=?", (user_id,))
     total = c.fetchone()[0]
-    c.execute("SELECT COUNT(*) FROM activities WHERE user_id=? AND DATE(start_time) = DATE('now')", (user_id,))
+    c.execute("SELECT COUNT(*) FROM activities WHERE user_id=? AND DATE(start_time) = DATE('now', '+5 hours')",
+              (user_id,))
     today = c.fetchone()[0]
     conn.close()
-    return render_template_string(USER_PAGE, username=user[0], created_at=user[1],
+    return render_template_string(USER_PAGE, username=user[0], created_at=format_uzbek_time(user[1]),
                                   total_activities=total, today_activities=today)
 
 
@@ -2198,14 +2252,11 @@ def log_activity_detailed():
 @login_required
 @admin_required
 def export_user_excel(user_id):
-    """
-    Bitta foydalanuvchi uchun Excel yuklab olish (24 soatlik ma'lumotlar)
-    """
+    """Bitta foydalanuvchi uchun Excel yuklab olish (24 soatlik ma'lumotlar)"""
     try:
         conn = sqlite3.connect('kuzatuv.db')
         c = conn.cursor()
 
-        # Foydalanuvchi ma'lumotlarini olish
         c.execute("SELECT username FROM users WHERE id=?", (user_id,))
         user = c.fetchone()
         if not user:
@@ -2213,16 +2264,15 @@ def export_user_excel(user_id):
             return "❌ Foydalanuvchi topilmadi!", 404
 
         username = user[0]
-        yesterday = (datetime.now() - timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S')
+        yesterday = (get_uzbek_time() - timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S')
 
-        # Foydalanuvchining 24 soatlik ma'lumotlarini olish
         query = '''
                 SELECT username, \
                        computer_name, \
                        computer_owner, \
                        app_name, \
                        window_title, \
-                       url, \
+                       url,
                        duration, \
                        traffic_sent, \
                        traffic_recv, \
@@ -2240,7 +2290,6 @@ def export_user_excel(user_id):
         if df.empty:
             return f"⚠️ {username} uchun oxirgi 24 soat ichida ma'lumotlar yo'q", 404
 
-        # Ustun nomlarini o'zgartirish
         df.columns = [
             'Foydalanuvchi', 'Kompyuter nomi', 'Kompyuter egasi',
             'Dastur nomi', 'Oyna sarlavhasi', 'URL/Manzil',
@@ -2250,12 +2299,12 @@ def export_user_excel(user_id):
         ]
 
         # Vaqt ustunlarini O'zbekiston vaqtiga o'tkazish
-        uzbek_tz = timezone(timedelta(hours=5))
         for col in df.columns:
             if 'boshlanishi' in col or 'tugashi' in col:
                 try:
                     df[col] = pd.to_datetime(df[col], errors='coerce')
-                    df[col] = df[col].dt.tz_localize('UTC').dt.tz_convert(uzbek_tz).dt.strftime('%Y-%m-%d %H:%M:%S')
+                    df[col] = df[col].dt.tz_localize('UTC').dt.tz_convert(timezone(timedelta(hours=5))).dt.strftime(
+                        '%Y-%m-%d %H:%M:%S')
                 except:
                     pass
 
@@ -2280,9 +2329,7 @@ def export_user_excel(user_id):
 @login_required
 @admin_required
 def manual_cleanup():
-    """
-    Admin panel orqali qo'lda tozalash
-    """
+    """Admin panel orqali qo'lda tozalash"""
     if request.method == 'POST':
         days = int(request.form.get('days', 1))
         result = delete_old_data(days_to_keep=days)
@@ -2346,20 +2393,16 @@ def manual_cleanup():
 @login_required
 @admin_required
 def cleanup_status():
-    """
-    Tozalash holatini ko'rish
-    """
+    """Tozalash holatini ko'rish"""
     conn = sqlite3.connect('kuzatuv.db')
     c = conn.cursor()
 
-    # Jami ma'lumotlar soni
     c.execute("SELECT COUNT(*) FROM activities")
     total_activities = c.fetchone()[0]
 
     c.execute("SELECT COUNT(*) FROM detailed_activities")
     total_detailed = c.fetchone()[0]
 
-    # Eng eski va eng yangi ma'lumotlar
     c.execute("SELECT MIN(start_time), MAX(start_time) FROM activities")
     min_act, max_act = c.fetchone()
 
@@ -2367,6 +2410,11 @@ def cleanup_status():
     min_det, max_det = c.fetchone()
 
     conn.close()
+
+    min_act = format_uzbek_time(min_act) if min_act else "Yo'q"
+    max_act = format_uzbek_time(max_act) if max_act else "Yo'q"
+    min_det = format_uzbek_time(min_det) if min_det else "Yo'q"
+    max_det = format_uzbek_time(max_det) if max_det else "Yo'q"
 
     return f"""
     <html>
@@ -2394,19 +2442,19 @@ def cleanup_status():
             </div>
             <div class="stat">
                 <span class="label">🕐 Eng eski activity</span>
-                <span class="value">{min_act or 'Yo\'q'}</span>
+                <span class="value">{min_act}</span>
             </div>
             <div class="stat">
                 <span class="label">🕐 Eng yangi activity</span>
-                <span class="value">{max_act or 'Yo\'q'}</span>
+                <span class="value">{max_act}</span>
             </div>
             <div class="stat">
                 <span class="label">🕐 Eng eski detailed</span>
-                <span class="value">{min_det or 'Yo\'q'}</span>
+                <span class="value">{min_det}</span>
             </div>
             <div class="stat">
                 <span class="label">🕐 Eng yangi detailed</span>
-                <span class="value">{max_det or 'Yo\'q'}</span>
+                <span class="value">{max_det}</span>
             </div>
             <a href="/admin" class="btn-back">⬅ Orqaga</a>
             <a href="/cleanup" class="btn-back" style="margin-left:10px;">🧹 Tozalash</a>
@@ -2432,7 +2480,7 @@ def admin_cleanup_button():
 def export_excel():
     try:
         conn = sqlite3.connect('kuzatuv.db')
-        yesterday = (datetime.now() - timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S')
+        yesterday = (get_uzbek_time() - timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S')
 
         query = '''
                 SELECT username, \
@@ -2440,7 +2488,7 @@ def export_excel():
                        computer_owner, \
                        app_name, \
                        window_title, \
-                       url, \
+                       url,
                        duration, \
                        traffic_sent, \
                        traffic_recv, \
@@ -2448,7 +2496,7 @@ def export_excel():
                        session_end
                 FROM detailed_activities
                 WHERE created_at >= ?
-                ORDER BY session_start DESC \
+                ORDER BY session_start DESC
                 '''
 
         df = pd.read_sql_query(query, conn, params=(yesterday,))
@@ -2466,12 +2514,12 @@ def export_excel():
         ]
 
         # Vaqt ustunlarini O'zbekiston vaqtiga o'tkazish
-        uzbek_tz = timezone(timedelta(hours=5))
         for col in df.columns:
             if 'boshlanishi' in col or 'tugashi' in col:
                 try:
                     df[col] = pd.to_datetime(df[col], errors='coerce')
-                    df[col] = df[col].dt.tz_localize('UTC').dt.tz_convert(uzbek_tz).dt.strftime('%Y-%m-%d %H:%M:%S')
+                    df[col] = df[col].dt.tz_localize('UTC').dt.tz_convert(timezone(timedelta(hours=5))).dt.strftime(
+                        '%Y-%m-%d %H:%M:%S')
                 except:
                     pass
 
@@ -2502,7 +2550,7 @@ def export_excel_all():
                        computer_owner, \
                        app_name, \
                        window_title, \
-                       url, \
+                       url,
                        duration, \
                        traffic_sent, \
                        traffic_recv, \
@@ -2510,7 +2558,7 @@ def export_excel_all():
                        session_end, \
                        created_at
                 FROM detailed_activities
-                ORDER BY session_start DESC \
+                ORDER BY session_start DESC
                 '''
 
         df = pd.read_sql_query(query, conn)
@@ -2528,12 +2576,12 @@ def export_excel_all():
         ]
 
         # Vaqt ustunlarini O'zbekiston vaqtiga o'tkazish
-        uzbek_tz = timezone(timedelta(hours=5))
         for col in df.columns:
             if 'boshlanishi' in col or 'tugashi' in col or 'vaqt' in col:
                 try:
                     df[col] = pd.to_datetime(df[col], errors='coerce')
-                    df[col] = df[col].dt.tz_localize('UTC').dt.tz_convert(uzbek_tz).dt.strftime('%Y-%m-%d %H:%M:%S')
+                    df[col] = df[col].dt.tz_localize('UTC').dt.tz_convert(timezone(timedelta(hours=5))).dt.strftime(
+                        '%Y-%m-%d %H:%M:%S')
                 except:
                     pass
 
@@ -2564,7 +2612,7 @@ def export_excel_detailed():
                        da.computer_owner, \
                        da.app_name, \
                        da.window_title, \
-                       da.url, \
+                       da.url,
                        da.duration, \
                        da.traffic_sent, \
                        da.traffic_recv, \
@@ -2573,7 +2621,7 @@ def export_excel_detailed():
                        da.created_at
                 FROM detailed_activities da
                          JOIN users u ON u.id = da.user_id
-                ORDER BY da.created_at DESC LIMIT 1000 \
+                ORDER BY da.created_at DESC LIMIT 1000
                 '''
 
         df = pd.read_sql_query(query, conn)
@@ -2591,12 +2639,12 @@ def export_excel_detailed():
         ]
 
         # Vaqt ustunlarini O'zbekiston vaqtiga o'tkazish
-        uzbek_tz = timezone(timedelta(hours=5))
         for col in df.columns:
             if 'boshlanishi' in col or 'tugashi' in col or 'vaqt' in col:
                 try:
                     df[col] = pd.to_datetime(df[col], errors='coerce')
-                    df[col] = df[col].dt.tz_localize('UTC').dt.tz_convert(uzbek_tz).dt.strftime('%Y-%m-%d %H:%M:%S')
+                    df[col] = df[col].dt.tz_localize('UTC').dt.tz_convert(timezone(timedelta(hours=5))).dt.strftime(
+                        '%Y-%m-%d %H:%M:%S')
                 except:
                     pass
 
@@ -2620,7 +2668,6 @@ if __name__ == '__main__':
     import socket
 
 
-    # Band bo'lmagan portni topish
     def find_available_port(start_port=5000, try_count=20):
         for port in range(start_port, start_port + try_count):
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -2634,7 +2681,6 @@ if __name__ == '__main__':
 
     port = int(os.environ.get('PORT', 5000))
 
-    # Port band bo'lsa, avtomatik boshqa portni topamiz
     if port == 5000:
         port = find_available_port(5000)
 
@@ -2643,7 +2689,7 @@ if __name__ == '__main__':
     cleanup_thread.start()
     logger.info("🔄 Avtomatik tozalash scheduler ishga tushdi")
 
-    # Dastlabki tozalash (ishga tushganda 1 kundan eski ma'lumotlarni o'chiradi)
+    # Dastlabki tozalash
     logger.info("🧹 Dastlabki tozalash boshlandi...")
     delete_old_data(days_to_keep=1)
 
@@ -2661,10 +2707,9 @@ if __name__ == '__main__':
     print("=" * 50)
 
     try:
-        # threading async_mode bilan ishga tushirish
         socketio.run(app, host='0.0.0.0', port=port, debug=False, allow_unsafe_werkzeug=True)
     except OSError as e:
-        if e.errno == 10048:  # Port band
+        if e.errno == 10048:
             print(f"⚠️ Port {port} band! Boshqa portda ishga tushirilmoqda...")
             port = find_available_port(port + 1)
             print(f"✅ Yangi port: {port}")
