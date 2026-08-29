@@ -1,3 +1,4 @@
+# ==================== IMPORTLAR ====================
 from flask import Flask, request, render_template_string, session, redirect, url_for, send_file
 from flask_socketio import SocketIO
 import sqlite3
@@ -16,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
 app.secret_key = 'sizning_maxfiy_kalitingiz_2026'
-socketio = SocketIO(app, cors_allowed_origins="*")
+socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading')
 
 
 # ==================== VAQT ====================
@@ -29,28 +30,34 @@ def init_db():
     conn = sqlite3.connect('kuzatuv.db')
     c = conn.cursor()
 
+    # users jadvali - created_at uchun O'zbekiston vaqti
     c.execute('''CREATE TABLE IF NOT EXISTS users
+    (
+        id
+        INTEGER
+        PRIMARY
+        KEY
+        AUTOINCREMENT,
+        username
+        TEXT
+        UNIQUE,
+        password
+        TEXT,
+        is_admin
+        INTEGER
+        DEFAULT
+        0,
+        created_at
+        TIMESTAMP
+        DEFAULT (
+        datetime
                  (
-                     id
-                     INTEGER
-                     PRIMARY
-                     KEY
-                     AUTOINCREMENT,
-                     username
-                     TEXT
-                     UNIQUE,
-                     password
-                     TEXT,
-                     is_admin
-                     INTEGER
-                     DEFAULT
-                     0,
-                     created_at
-                     TIMESTAMP
-                     DEFAULT
-                     CURRENT_TIMESTAMP
-                 )''')
+        'now',
+        '+5 hours'
+                 ))
+        )''')
 
+    # activities jadvali - start_time uchun O'zbekiston vaqti
     c.execute('''CREATE TABLE IF NOT EXISTS activities
     (
         id
@@ -68,18 +75,22 @@ def init_db():
         TEXT,
         start_time
         TIMESTAMP
-        DEFAULT
-        CURRENT_TIMESTAMP,
-        FOREIGN
-        KEY
+        DEFAULT (
+        datetime
                  (
-        user_id
+        'now',
+        '+5 hours'
+                 )),
+        FOREIGN KEY
+                 (
+                     user_id
                  ) REFERENCES users
                  (
                      id
                  )
         )''')
 
+    # detailed_activities jadvali - created_at uchun O'zbekiston vaqti
     c.execute('''CREATE TABLE IF NOT EXISTS detailed_activities
     (
         id
@@ -119,12 +130,15 @@ def init_db():
         TIMESTAMP,
         created_at
         TIMESTAMP
-        DEFAULT
-        CURRENT_TIMESTAMP,
-        FOREIGN
-        KEY
+        DEFAULT (
+        datetime
                  (
-        user_id
+        'now',
+        '+5 hours'
+                 )),
+        FOREIGN KEY
+                 (
+                     user_id
                  ) REFERENCES users
                  (
                      id
@@ -133,8 +147,9 @@ def init_db():
 
     c.execute("SELECT * FROM users WHERE username='admin'")
     if not c.fetchone():
-        c.execute("INSERT INTO users (username, password, is_admin) VALUES (?, ?, ?)",
-                  ('admin', 'admin123', 1))
+        c.execute(
+            "INSERT INTO users (username, password, is_admin, created_at) VALUES (?, ?, ?, datetime('now', '+5 hours'))",
+            ('admin', 'admin123', 1))
 
     conn.commit()
     conn.close()
@@ -171,20 +186,47 @@ def admin_required(f):
     return decorated_function
 
 
-# ==================== AVTOMATIK TOZALASH FUNKSIYASI ====================
-
-def delete_old_data(days_to_keep=1):
+# ==================== ONLINE HOLAT FUNKSIYASI ====================
+def get_user_online_status(user_id, last_activity_minutes=5):
     """
-    1 kundan (yoki belgilangan kundan) eski ma'lumotlarni o'chiradi
-
-    Args:
-        days_to_keep (int): Necha kunlik ma'lumot saqlansin (default: 1)
+    Foydalanuvchi onlinemi yoki offlinemi tekshiradi.
+    Oxirgi 5 daqiqa ichida ma'lumot yuborgan bo'lsa - online deb hisoblanadi.
     """
     try:
         conn = sqlite3.connect('kuzatuv.db')
         c = conn.cursor()
 
-        # Eski ma'lumotlarni o'chirish vaqti
+        # Oxirgi faollik vaqtini tekshirish
+        cutoff_time = (datetime.now() - timedelta(minutes=last_activity_minutes)).strftime('%Y-%m-%d %H:%M:%S')
+
+        c.execute("""
+                  SELECT MAX(start_time)
+                  FROM activities
+                  WHERE user_id = ?
+                    AND start_time > ?
+                  """, (user_id, cutoff_time))
+
+        result = c.fetchone()
+        conn.close()
+
+        if result and result[0]:
+            return True  # Online
+        return False  # Offline
+    except Exception as e:
+        logger.error(f"❌ Online status tekshirishda xatolik: {e}")
+        return False
+
+
+# ==================== AVTOMATIK TOZALASH FUNKSIYASI ====================
+def delete_old_data(days_to_keep=1):
+    """
+    1 kundan (yoki belgilangan kundan) eski ma'lumotlarni o'chiradi
+    """
+    try:
+        conn = sqlite3.connect('kuzatuv.db')
+        c = conn.cursor()
+
+        # Eski ma'lumotlarni o'chirish vaqti (O'zbekiston vaqtida)
         cutoff_date = (datetime.now() - timedelta(days=days_to_keep)).strftime('%Y-%m-%d %H:%M:%S')
 
         # 1. activities jadvalidan eski ma'lumotlarni o'chirish
@@ -231,14 +273,14 @@ def auto_cleanup_scheduler():
 
             # Tozalashni ishga tushirish
             logger.info("🧹 Avtomatik tozalash boshlandi...")
-            result = delete_old_data(days_to_keep=1)  # 1 kunlik ma'lumot saqlanadi
+            result = delete_old_data(days_to_keep=1)
 
             if result:
                 logger.info(f"✅ Tozalash tugadi: {result}")
 
         except Exception as e:
             logger.error(f"❌ Scheduler xatoligi: {e}")
-            time.sleep(3600)  # Xatolik bo'lsa 1 soat kutib qayta urinish
+            time.sleep(3600)
 
 
 # ==================== CSS ====================
@@ -264,6 +306,24 @@ CSS_STYLES = '''
     --red: #fb7185;
     --shadow: 0 30px 90px rgba(0,0,0,.55);
     --card-bg: linear-gradient(145deg, rgba(20,24,36,.86), rgba(8,10,16,.84));
+    --card-bg-light: linear-gradient(145deg, rgba(240,244,252,.98), rgba(225,232,245,.98));
+    --text-light: #0f172a;
+    --muted-light: #475569;
+    --muted-2-light: #64748b;
+}
+
+/* Oq rejim uchun */
+body.light-mode {
+    --bg: #f1f5f9;
+    --panel: rgba(255,255,255,.92);
+    --panel-2: rgba(248,250,252,.95);
+    --line: rgba(0,0,0,.08);
+    --line-hover: rgba(56, 189, 248, .3);
+    --text: #0f172a;
+    --muted: #475569;
+    --muted-2: #64748b;
+    --shadow: 0 30px 90px rgba(0,0,0,.12);
+    --card-bg: linear-gradient(145deg, rgba(255,255,255,.98), rgba(240,244,252,.98));
 }
 
 * {
@@ -285,6 +345,15 @@ body {
         var(--bg);
     overflow-x: hidden;
     position: relative;
+    transition: background .3s ease, color .3s ease;
+}
+
+body.light-mode {
+    background:
+        radial-gradient(circle at 10% 10%, rgba(56,189,248,.06), transparent 30%),
+        radial-gradient(circle at 90% 15%, rgba(139,92,246,.06), transparent 32%),
+        radial-gradient(circle at 50% 100%, rgba(34,197,94,.04), transparent 35%),
+        var(--bg);
 }
 
 body::before {
@@ -299,6 +368,13 @@ body::before {
         linear-gradient(90deg, rgba(255,255,255,.025) 1px, transparent 1px);
     background-size: 48px 48px;
     mask-image: linear-gradient(to bottom, black, transparent 90%);
+}
+
+body.light-mode::before {
+    opacity: .15;
+    background-image:
+        linear-gradient(rgba(0,0,0,.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(0,0,0,.03) 1px, transparent 1px);
 }
 
 body::after {
@@ -418,6 +494,13 @@ body::after {
     background-clip: text;
 }
 
+body.light-mode .wrapper h1 {
+    background: linear-gradient(100deg, #0f172a, #0284c7 45%, #7c3aed);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+}
+
 .wrapper .subtitle {
     margin-bottom: 30px;
     text-align: center;
@@ -454,11 +537,22 @@ body::after {
     box-shadow: inset 0 1px 0 rgba(255,255,255,.025);
 }
 
+body.light-mode .input-box input {
+    background: rgba(0,0,0,.03);
+    border: 1px solid rgba(0,0,0,.08);
+    color: var(--text-light);
+}
+
 .input-box input::placeholder { color: #64748b; }
 
 .input-box input:hover {
     border-color: rgba(255,255,255,.14);
     background: rgba(255,255,255,.05);
+}
+
+body.light-mode .input-box input:hover {
+    border-color: rgba(0,0,0,.15);
+    background: rgba(0,0,0,.04);
 }
 
 .input-box input:focus {
@@ -567,6 +661,7 @@ body::after {
     to { opacity: 1; transform: translateY(0); }
 }
 
+/* Admin Header */
 .admin-header {
     position: sticky;
     top: 0;
@@ -585,6 +680,11 @@ body::after {
     animation: headerIn .5s ease;
 }
 
+body.light-mode .admin-header {
+    background: rgba(255,255,255,.88);
+    box-shadow: 0 10px 35px rgba(0,0,0,.08);
+}
+
 @keyframes headerIn {
     from { opacity: 0; transform: translateY(-12px); }
     to { opacity: 1; transform: translateY(0); }
@@ -595,6 +695,13 @@ body::after {
     font-weight: 800;
     letter-spacing: -.4px;
     background: linear-gradient(100deg, #f8fafc, #7dd3fc 50%, #c4b5fd);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+}
+
+body.light-mode .admin-header h1 {
+    background: linear-gradient(100deg, #0f172a, #0284c7 50%, #7c3aed);
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
     background-clip: text;
@@ -615,6 +722,10 @@ body::after {
     background: rgba(255,255,255,.025);
 }
 
+body.light-mode .admin-header .user-info > span:first-child {
+    background: rgba(0,0,0,.03);
+}
+
 .admin-header .user-info i { color: var(--blue); }
 
 .time-badge {
@@ -626,9 +737,37 @@ body::after {
     font-variant-numeric: tabular-nums;
 }
 
+/* Theme Toggle Button */
+.theme-toggle {
+    width: 42px;
+    height: 42px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: rgba(255,255,255,.05);
+    color: var(--text);
+    font-size: 20px;
+    cursor: pointer;
+    transition: all .25s ease;
+    backdrop-filter: blur(12px);
+}
+
+body.light-mode .theme-toggle {
+    background: rgba(0,0,0,.04);
+    border-color: rgba(0,0,0,.1);
+}
+
+.theme-toggle:hover {
+    transform: translateY(-2px) rotate(10deg);
+    border-color: var(--line-hover);
+}
+
 .logout-wrapper {
     display: flex;
     align-items: center;
+    gap: 10px;
 }
 
 .admin-header .logout-btn {
@@ -644,6 +783,12 @@ body::after {
     font-size: 13px;
     font-weight: 700;
     transition: .25s ease;
+}
+
+body.light-mode .admin-header .logout-btn {
+    color: #dc2626;
+    background: rgba(220,38,38,.05);
+    border-color: rgba(220,38,38,.12);
 }
 
 .admin-header .logout-btn:hover {
@@ -716,7 +861,6 @@ body::after {
     box-shadow: 0 8px 25px rgba(59,130,246,.25);
 }
 
-/* Tozalash tugmalari uchun */
 .btn-excel.red {
     background: linear-gradient(110deg, #ef4444, #dc2626);
     box-shadow: 0 8px 25px rgba(239,68,68,.25);
@@ -727,10 +871,11 @@ body::after {
     box-shadow: 0 8px 25px rgba(245,158,11,.25);
 }
 
+/* User Cards */
 .user-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-    gap: 16px;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 18px;
     margin-bottom: 28px;
 }
 
@@ -738,13 +883,18 @@ body::after {
     position: relative;
     overflow: hidden;
     padding: 23px;
-    min-height: 170px;
+    min-height: 180px;
     border: 1px solid var(--line);
     border-radius: 20px;
     background: linear-gradient(145deg, rgba(18,22,33,.86), rgba(10,13,20,.82));
     cursor: pointer;
     box-shadow: 0 15px 45px rgba(0,0,0,.17);
     transition: .28s cubic-bezier(.16,1,.3,1);
+}
+
+body.light-mode .user-card {
+    background: linear-gradient(145deg, rgba(255,255,255,.98), rgba(240,244,252,.98));
+    box-shadow: 0 15px 45px rgba(0,0,0,.08);
 }
 
 .user-card::after {
@@ -766,6 +916,10 @@ body::after {
     box-shadow: 0 22px 60px rgba(0,0,0,.3);
 }
 
+body.light-mode .user-card:hover {
+    box-shadow: 0 22px 60px rgba(0,0,0,.1);
+}
+
 .user-card:hover::after {
     transform: scale(1.5);
 }
@@ -775,18 +929,22 @@ body::after {
     height: 48px;
     display: grid;
     place-items: center;
-    margin-bottom: 16px;
+    margin-bottom: 14px;
     border-radius: 14px;
     font-size: 24px;
     background: linear-gradient(135deg, rgba(56,189,248,.13), rgba(139,92,246,.13));
     border: 1px solid rgba(255,255,255,.07);
-    animation: none;
+}
+
+body.light-mode .user-card .user-icon {
+    background: linear-gradient(135deg, rgba(56,189,248,.1), rgba(139,92,246,.1));
+    border-color: rgba(0,0,0,.07);
 }
 
 .user-card h3 {
     position: relative;
     z-index: 1;
-    color: #f8fafc;
+    color: var(--text);
     font-size: 17px;
     font-weight: 700;
     word-break: break-word;
@@ -812,6 +970,84 @@ body::after {
     background: rgba(255,255,255,.03);
 }
 
+body.light-mode .user-card .user-meta span {
+    background: rgba(0,0,0,.03);
+}
+
+/* Online/Offline status */
+.online-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 20px;
+    font-size: 12px;
+    font-weight: 700;
+    margin-top: 10px;
+}
+
+.online-status.online {
+    color: #22c55e;
+    background: rgba(34,197,94,.1);
+    border: 1px solid rgba(34,197,94,.2);
+}
+
+.online-status.offline {
+    color: #94a3b8;
+    background: rgba(148,163,184,.1);
+    border: 1px solid rgba(148,163,184,.2);
+}
+
+body.light-mode .online-status.offline {
+    color: #64748b;
+    background: rgba(100,116,139,.1);
+}
+
+.online-status .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+}
+
+.online-status.online .status-dot {
+    background: #22c55e;
+    animation: pulse 2s infinite;
+}
+
+.online-status.offline .status-dot {
+    background: #94a3b8;
+}
+
+@keyframes pulse {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.3); opacity: .7; }
+}
+
+/* User Excel Download Button */
+.user-excel-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 10px;
+    padding: 8px 14px;
+    border: none;
+    border-radius: 10px;
+    font-size: 12px;
+    font-weight: 700;
+    text-decoration: none;
+    cursor: pointer;
+    transition: all .25s ease;
+    color: #fff;
+    background: linear-gradient(110deg, #0ea5e9, #3b82f6);
+    box-shadow: 0 4px 15px rgba(59,130,246,.2);
+}
+
+.user-excel-btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 6px 20px rgba(59,130,246,.3);
+}
+
 .activities-section {
     margin-top: 20px;
     padding: 24px;
@@ -821,6 +1057,11 @@ body::after {
     backdrop-filter: blur(20px);
     box-shadow: 0 25px 70px rgba(0,0,0,.25);
     animation: cardIn .5s ease;
+}
+
+body.light-mode .activities-section {
+    background: rgba(255,255,255,.92);
+    box-shadow: 0 25px 70px rgba(0,0,0,.08);
 }
 
 .activities-section .back-btn {
@@ -839,6 +1080,12 @@ body::after {
     transition: .2s ease;
 }
 
+body.light-mode .activities-section .back-btn {
+    color: #0284c7;
+    background: rgba(2,132,199,.05);
+    border-color: rgba(2,132,199,.1);
+}
+
 .activities-section .back-btn:hover {
     background: rgba(56,189,248,.10);
     transform: translateX(-3px);
@@ -846,7 +1093,7 @@ body::after {
 
 .activities-section h3 {
     margin-bottom: 16px;
-    color: #f8fafc;
+    color: var(--text);
     font-size: 19px;
     font-weight: 800;
 }
@@ -866,6 +1113,11 @@ body::after {
     animation: activityIn .45s ease both;
 }
 
+body.light-mode .activity-item {
+    border-color: rgba(0,0,0,.05);
+    background: rgba(0,0,0,.02);
+}
+
 @keyframes activityIn {
     from { opacity: 0; transform: translateX(-8px); }
     to { opacity: 1; transform: translateX(0); }
@@ -875,6 +1127,10 @@ body::after {
     background: rgba(56,189,248,.045);
     border-color: rgba(56,189,248,.13);
     transform: translateX(3px);
+}
+
+body.light-mode .activity-item:hover {
+    background: rgba(56,189,248,.06);
 }
 
 .activity-item .activity-info {
@@ -890,6 +1146,10 @@ body::after {
     font-weight: 700;
 }
 
+body.light-mode .activity-item .activity-info strong {
+    color: #0284c7;
+}
+
 .activity-item .activity-time {
     flex: 0 0 auto;
     padding: 6px 9px;
@@ -899,6 +1159,10 @@ body::after {
     font-size: 10px;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
+}
+
+body.light-mode .activity-item .activity-time {
+    background: rgba(0,0,0,.03);
 }
 
 .wrapper.profile {
@@ -934,6 +1198,11 @@ body::after {
     transition: .25s ease;
 }
 
+body.light-mode .profile-stat {
+    border-color: rgba(0,0,0,.065);
+    background: rgba(0,0,0,.02);
+}
+
 .profile-stat:hover {
     transform: translateY(-3px);
     border-color: rgba(56,189,248,.18);
@@ -961,6 +1230,10 @@ body::after {
 ::-webkit-scrollbar-track { background: #080a10; }
 ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 99px; }
 ::-webkit-scrollbar-thumb:hover { background: #334155; }
+
+body.light-mode ::-webkit-scrollbar-track { background: #f1f5f9; }
+body.light-mode ::-webkit-scrollbar-thumb { background: #cbd5e1; }
+body.light-mode ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
 
 ::selection {
     color: #fff;
@@ -1066,6 +1339,11 @@ body::after {
     color: #f8fafc;
 }
 
+.auth-page.auth-light {
+    background: #f1f5f9;
+    color: #0f172a;
+}
+
 .auth-theme-btn {
     position: fixed;
     top: 22px;
@@ -1086,6 +1364,12 @@ body::after {
     transition: .25s ease;
 }
 
+.auth-page.auth-light .auth-theme-btn {
+    border-color: rgba(0,0,0,.12);
+    background: rgba(0,0,0,.05);
+    color: #0f172a;
+}
+
 .auth-theme-btn:hover {
     transform: translateY(-2px) rotate(4deg);
     border-color: rgba(255,255,255,.25);
@@ -1104,6 +1388,12 @@ body::after {
     background: linear-gradient(145deg, rgba(20,24,36,.86), rgba(8,10,16,.84));
     box-shadow: 0 30px 80px rgba(0,0,0,.5);
     animation: authIn .65s cubic-bezier(.16,1,.3,1);
+}
+
+.auth-page.auth-light .auth-shell {
+    border-color: rgba(0,0,0,.08);
+    background: linear-gradient(145deg, rgba(255,255,255,.98), rgba(240,244,252,.98));
+    box-shadow: 0 30px 80px rgba(0,0,0,.15);
 }
 
 @keyframes authIn {
@@ -1129,6 +1419,10 @@ body::after {
     letter-spacing: .08em;
 }
 
+.auth-page.auth-light .auth-brand {
+    color: #0f172a;
+}
+
 .auth-brand-mark {
     width: 34px;
     height: 34px;
@@ -1149,10 +1443,18 @@ body::after {
     letter-spacing: -1.4px;
 }
 
+.auth-page.auth-light .auth-title {
+    color: #0f172a;
+}
+
 .auth-subtitle {
     margin: 0 0 28px;
     color: #94a3b8;
     font-size: 13px;
+}
+
+.auth-page.auth-light .auth-subtitle {
+    color: #475569;
 }
 
 .auth-field {
@@ -1171,6 +1473,12 @@ body::after {
     color: #f8fafc;
     font-size: 14px;
     transition: .25s ease;
+}
+
+.auth-page.auth-light .auth-field input {
+    border-color: rgba(0,0,0,.08);
+    background: rgba(0,0,0,.03);
+    color: #0f172a;
 }
 
 .auth-field input::placeholder {
@@ -1434,10 +1742,11 @@ LOGIN_PAGE = '''
     function applyTheme(theme) {
         const dark = theme === 'dark';
         page.classList.toggle('auth-dark', dark);
+        page.classList.toggle('auth-light', !dark);
         btn.textContent = dark ? '☀' : '◐';
         localStorage.setItem('auth-theme', theme);
     }
-    applyTheme(localStorage.getItem('auth-theme') || 'light');
+    applyTheme(localStorage.getItem('auth-theme') || 'dark');
     btn.addEventListener('click', function () {
         applyTheme(page.classList.contains('auth-dark') ? 'light' : 'dark');
     });
@@ -1499,10 +1808,11 @@ REGISTER_PAGE = '''
     function applyTheme(theme) {
         const dark = theme === 'dark';
         page.classList.toggle('auth-dark', dark);
+        page.classList.toggle('auth-light', !dark);
         btn.textContent = dark ? '☀' : '◐';
         localStorage.setItem('auth-theme', theme);
     }
-    applyTheme(localStorage.getItem('auth-theme') || 'light');
+    applyTheme(localStorage.getItem('auth-theme') || 'dark');
     btn.addEventListener('click', function () {
         applyTheme(page.classList.contains('auth-dark') ? 'light' : 'dark');
     });
@@ -1526,6 +1836,9 @@ ADMIN_PAGE = '''
         <div class="user-info">
             <span><i class='bx bxs-user-circle'></i> {{ username }}</span>
             <span class="time-badge"><i class='bx bx-time'></i> {{ current_time }}</span>
+            <button class="theme-toggle" id="themeToggle" title="Oq/qora rejim">
+                <i class='bx bx-moon'></i>
+            </button>
             <div class="logout-wrapper">
                 <a href="/logout" class="logout-btn"><i class='bx bx-log-out'></i> Chiqish</a>
             </div>
@@ -1565,6 +1878,19 @@ ADMIN_PAGE = '''
                     <span>📊 {{ user.activity_count }} aktivlik</span>
                     <span>📅 {{ user.created_at[:10] }}</span>
                 </div>
+                {% if user.is_online %}
+                <div class="online-status online">
+                    <span class="status-dot"></span> Online
+                </div>
+                {% else %}
+                <div class="online-status offline">
+                    <span class="status-dot"></span> Offline
+                </div>
+                {% endif %}
+                <!-- Excel yuklab olish tugmasi -->
+                <a href="/export_user_excel/{{ user.id }}" class="user-excel-btn" onclick="event.stopPropagation();">
+                    <i class='bx bx-download'></i> Excel yuklab olish
+                </a>
             </div>
             {% endfor %}
         </div>
@@ -1586,6 +1912,45 @@ ADMIN_PAGE = '''
         {% endif %}
     </div>
 </body>
+<script>
+// Theme toggle funksiyasi - TUZATILGAN
+(function() {
+    const themeToggle = document.getElementById('themeToggle');
+    if (!themeToggle) {
+        console.error('Theme toggle topilmadi!');
+        return;
+    }
+
+    // Saqlangan rejimni yuklash
+    const savedTheme = localStorage.getItem('admin-theme') || 'dark';
+    applyTheme(savedTheme);
+
+    function applyTheme(theme) {
+        const dark = theme === 'dark';
+        document.body.classList.toggle('light-mode', !dark);
+
+        // Tugma ikonkasini yangilash
+        if (dark) {
+            themeToggle.innerHTML = "<i class='bx bx-sun'></i>";
+            themeToggle.title = 'Oq rejimga o\'tish';
+        } else {
+            themeToggle.innerHTML = "<i class='bx bx-moon'></i>";
+            themeToggle.title = 'Qora rejimga o\'tish';
+        }
+
+        localStorage.setItem('admin-theme', theme);
+    }
+
+    // Tugmani bosganda rejimni almashtirish
+    themeToggle.addEventListener('click', function(event) {
+        event.preventDefault();
+        event.stopPropagation();
+
+        const isDark = !document.body.classList.contains('light-mode');
+        applyTheme(isDark ? 'dark' : 'light');
+    });
+})();
+</script>
 </html>
 '''
 
@@ -1690,7 +2055,29 @@ def admin_panel():
                         (SELECT COUNT(*) FROM activities WHERE user_id = users.id) as activity_count
                  FROM users
                  ORDER BY id''')
-    users = [{'id': r[0], 'username': r[1], 'created_at': r[2], 'activity_count': r[3]} for r in c.fetchall()]
+
+    users = []
+    for r in c.fetchall():
+        # created_at vaqtini O'zbekiston vaqtiga o'tkazish
+        created_at = r[2]
+        if created_at:
+            try:
+                dt = datetime.fromisoformat(created_at.replace('Z', '+00:00'))
+                dt = dt.astimezone(timezone(timedelta(hours=5)))
+                created_at = dt.strftime('%Y-%m-%d %H:%M:%S')
+            except:
+                pass
+
+        # Online/Offline holatini tekshirish
+        is_online = get_user_online_status(r[0])
+
+        users.append({
+            'id': r[0],
+            'username': r[1],
+            'created_at': created_at,
+            'activity_count': r[3],
+            'is_online': is_online
+        })
 
     selected_user_id = request.args.get('user', type=int)
     selected_user = None
@@ -1704,8 +2091,23 @@ def admin_panel():
                          FROM activities
                          WHERE user_id = ?
                          ORDER BY start_time DESC LIMIT 100''', (selected_user_id,))
-            activities = [{'app_name': a[0] or 'Noma\'lum', 'window_title': a[1] or '',
-                           'url': a[2] or '', 'start_time': a[3]} for a in c.fetchall()]
+            activities = []
+            for a in c.fetchall():
+                # start_time vaqtini O'zbekiston vaqtiga o'tkazish
+                start_time = a[3]
+                if start_time:
+                    try:
+                        dt = datetime.fromisoformat(start_time.replace('Z', '+00:00'))
+                        dt = dt.astimezone(timezone(timedelta(hours=5)))
+                        start_time = dt.strftime('%Y-%m-%d %H:%M:%S')
+                    except:
+                        pass
+                activities.append({
+                    'app_name': a[0] or 'Noma\'lum',
+                    'window_title': a[1] or '',
+                    'url': a[2] or '',
+                    'start_time': start_time
+                })
     conn.close()
     return render_template_string(ADMIN_PAGE, username=session['username'], users=users,
                                   selected_user=selected_user, activities=activities,
@@ -1747,8 +2149,9 @@ def log_activity():
     if not user:
         conn.close()
         return {'status': 'error'}, 401
-    c.execute('''INSERT INTO activities (user_id, app_name, window_title, url)
-                 VALUES (?, ?, ?, ?)''', (user[0], data.get('app_name'), data.get('window_title'), data.get('url')))
+    c.execute('''INSERT INTO activities (user_id, app_name, window_title, url, start_time)
+                 VALUES (?, ?, ?, ?, datetime('now', '+5 hours'))''',
+              (user[0], data.get('app_name'), data.get('window_title'), data.get('url')))
     conn.commit()
     conn.close()
     return {'status': 'success'}
@@ -1771,8 +2174,8 @@ def log_activity_detailed():
 
     c.execute('''INSERT INTO detailed_activities
                  (user_id, username, computer_name, computer_owner, app_name, window_title, url,
-                  duration, traffic_sent, traffic_recv, session_start, session_end)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                  duration, traffic_sent, traffic_recv, session_start, session_end, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+5 hours'))''',
               (user[0], username,
                data.get('computer_name', ''),
                data.get('computer_owner', ''),
@@ -1788,6 +2191,87 @@ def log_activity_detailed():
     conn.commit()
     conn.close()
     return {'status': 'success'}
+
+
+# ==================== YANGI ROUTE: USER EXCEL EXPORT ====================
+@app.route('/export_user_excel/<int:user_id>')
+@login_required
+@admin_required
+def export_user_excel(user_id):
+    """
+    Bitta foydalanuvchi uchun Excel yuklab olish (24 soatlik ma'lumotlar)
+    """
+    try:
+        conn = sqlite3.connect('kuzatuv.db')
+        c = conn.cursor()
+
+        # Foydalanuvchi ma'lumotlarini olish
+        c.execute("SELECT username FROM users WHERE id=?", (user_id,))
+        user = c.fetchone()
+        if not user:
+            conn.close()
+            return "❌ Foydalanuvchi topilmadi!", 404
+
+        username = user[0]
+        yesterday = (datetime.now() - timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S')
+
+        # Foydalanuvchining 24 soatlik ma'lumotlarini olish
+        query = '''
+                SELECT username, \
+                       computer_name, \
+                       computer_owner, \
+                       app_name, \
+                       window_title, \
+                       url, \
+                       duration, \
+                       traffic_sent, \
+                       traffic_recv, \
+                       session_start, \
+                       session_end
+                FROM detailed_activities
+                WHERE user_id = ? \
+                  AND created_at >= ?
+                ORDER BY session_start DESC
+                '''
+
+        df = pd.read_sql_query(query, conn, params=(user_id, yesterday))
+        conn.close()
+
+        if df.empty:
+            return f"⚠️ {username} uchun oxirgi 24 soat ichida ma'lumotlar yo'q", 404
+
+        # Ustun nomlarini o'zgartirish
+        df.columns = [
+            'Foydalanuvchi', 'Kompyuter nomi', 'Kompyuter egasi',
+            'Dastur nomi', 'Oyna sarlavhasi', 'URL/Manzil',
+            'Davomiylik (soniya)', 'Yuborilgan trafik (KB)',
+            'Qabul qilingan trafik (KB)', 'Sessiya boshlanishi',
+            'Sessiya tugashi'
+        ]
+
+        # Vaqt ustunlarini O'zbekiston vaqtiga o'tkazish
+        uzbek_tz = timezone(timedelta(hours=5))
+        for col in df.columns:
+            if 'boshlanishi' in col or 'tugashi' in col:
+                try:
+                    df[col] = pd.to_datetime(df[col], errors='coerce')
+                    df[col] = df[col].dt.tz_localize('UTC').dt.tz_convert(uzbek_tz).dt.strftime('%Y-%m-%d %H:%M:%S')
+                except:
+                    pass
+
+        output = BytesIO()
+        with pd.ExcelWriter(output, engine='openpyxl') as writer:
+            df.to_excel(writer, sheet_name=f'{username} faoliyati', index=False)
+
+        output.seek(0)
+        return send_file(
+            output,
+            mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            as_attachment=True,
+            download_name=f'{username}_faoliyat_{datetime.now().strftime("%Y%m%d_%H%M%S")}.xlsx'
+        )
+    except Exception as e:
+        return f"❌ Xatolik: {str(e)}", 500
 
 
 # ==================== TOZALASH ROUTELARI ====================
@@ -1981,6 +2465,16 @@ def export_excel():
             'Sessiya tugashi'
         ]
 
+        # Vaqt ustunlarini O'zbekiston vaqtiga o'tkazish
+        uzbek_tz = timezone(timedelta(hours=5))
+        for col in df.columns:
+            if 'boshlanishi' in col or 'tugashi' in col:
+                try:
+                    df[col] = pd.to_datetime(df[col], errors='coerce')
+                    df[col] = df[col].dt.tz_localize('UTC').dt.tz_convert(uzbek_tz).dt.strftime('%Y-%m-%d %H:%M:%S')
+                except:
+                    pass
+
         output = BytesIO()
         with pd.ExcelWriter(output, engine='openpyxl') as writer:
             df.to_excel(writer, sheet_name='24 soatlik faoliyat', index=False)
@@ -2032,6 +2526,16 @@ def export_excel_all():
             'Qabul qilingan trafik (KB)', 'Sessiya boshlanishi',
             'Sessiya tugashi', 'Qayd etilgan vaqt'
         ]
+
+        # Vaqt ustunlarini O'zbekiston vaqtiga o'tkazish
+        uzbek_tz = timezone(timedelta(hours=5))
+        for col in df.columns:
+            if 'boshlanishi' in col or 'tugashi' in col or 'vaqt' in col:
+                try:
+                    df[col] = pd.to_datetime(df[col], errors='coerce')
+                    df[col] = df[col].dt.tz_localize('UTC').dt.tz_convert(uzbek_tz).dt.strftime('%Y-%m-%d %H:%M:%S')
+                except:
+                    pass
 
         output = BytesIO()
         with pd.ExcelWriter(output, engine='openpyxl') as writer:
@@ -2086,6 +2590,16 @@ def export_excel_detailed():
             'Sessiya tugashi', 'Qayd etilgan vaqt'
         ]
 
+        # Vaqt ustunlarini O'zbekiston vaqtiga o'tkazish
+        uzbek_tz = timezone(timedelta(hours=5))
+        for col in df.columns:
+            if 'boshlanishi' in col or 'tugashi' in col or 'vaqt' in col:
+                try:
+                    df[col] = pd.to_datetime(df[col], errors='coerce')
+                    df[col] = df[col].dt.tz_localize('UTC').dt.tz_convert(uzbek_tz).dt.strftime('%Y-%m-%d %H:%M:%S')
+                except:
+                    pass
+
         output = BytesIO()
         with pd.ExcelWriter(output, engine='openpyxl') as writer:
             df.to_excel(writer, sheet_name='Batafsil faoliyat', index=False)
@@ -2103,7 +2617,26 @@ def export_excel_detailed():
 
 # ==================== MAIN ====================
 if __name__ == '__main__':
+    import socket
+
+
+    # Band bo'lmagan portni topish
+    def find_available_port(start_port=5000, try_count=20):
+        for port in range(start_port, start_port + try_count):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                try:
+                    s.bind(('0.0.0.0', port))
+                    return port
+                except OSError:
+                    continue
+        return start_port
+
+
     port = int(os.environ.get('PORT', 5000))
+
+    # Port band bo'lsa, avtomatik boshqa portni topamiz
+    if port == 5000:
+        port = find_available_port(5000)
 
     # Avtomatik tozalash thread'ini ishga tushirish
     cleanup_thread = threading.Thread(target=auto_cleanup_scheduler, daemon=True)
@@ -2117,11 +2650,24 @@ if __name__ == '__main__':
     print("=" * 50)
     print("🚀 KUZATUV TIZIMI ISHGA TUSHDI")
     print("=" * 50)
+    print(f"📌 Server port: {port}")
     print("📌 Admin login: admin")
     print("📌 Admin parol: admin123")
     print("📌 Avtomatik tozalash: har kuni 00:00 da (1 kunlik ma'lumot saqlanadi)")
     print("📌 Qo'lda tozalash: /cleanup")
     print("📌 Holat ko'rish: /cleanup_status")
+    print("📌 Online/Offline: oxirgi 5 daqiqada faollik bo'lsa Online")
+    print("📌 Har bir foydalanuvchi uchun Excel: /export_user_excel/<user_id>")
     print("=" * 50)
 
-    socketio.run(app, host='0.0.0.0', port=port, debug=False, allow_unsafe_werkzeug=True)
+    try:
+        # threading async_mode bilan ishga tushirish
+        socketio.run(app, host='0.0.0.0', port=port, debug=False, allow_unsafe_werkzeug=True)
+    except OSError as e:
+        if e.errno == 10048:  # Port band
+            print(f"⚠️ Port {port} band! Boshqa portda ishga tushirilmoqda...")
+            port = find_available_port(port + 1)
+            print(f"✅ Yangi port: {port}")
+            socketio.run(app, host='0.0.0.0', port=port, debug=False, allow_unsafe_werkzeug=True)
+        else:
+            raise
