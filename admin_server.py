@@ -4,6 +4,11 @@ from flask_socketio import SocketIO
 import sqlite3
 from functools import wraps
 from datetime import datetime, timezone, timedelta
+try:
+    from zoneinfo import ZoneInfo
+    UZ_TZ = ZoneInfo('Asia/Tashkent')
+except Exception:
+    UZ_TZ = timezone(timedelta(hours=5))
 import os
 import pandas as pd
 from io import BytesIO
@@ -22,8 +27,8 @@ socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading')
 
 # ==================== VAQT FUNKSIYALARI ====================
 def get_uzbek_time():
-    """Hozirgi O'zbekiston vaqtini qaytaradi"""
-    return datetime.now(timezone.utc) + timedelta(hours=5)
+    """Hozirgi O'zbekiston (Asia/Tashkent, UTC+5) vaqtini qaytaradi."""
+    return datetime.now(UZ_TZ)
 
 
 def format_uzbek_time(dt):
@@ -38,9 +43,10 @@ def format_uzbek_time(dt):
                 dt = datetime.fromisoformat(dt)
 
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            # SQLite datetime('now', '+5 hours') qiymati allaqachon O'zbekiston vaqti.
+            return dt.strftime('%Y-%m-%d %H:%M:%S')
 
-        uzbek_dt = dt.astimezone(timezone(timedelta(hours=5)))
+        uzbek_dt = dt.astimezone(UZ_TZ)
         return uzbek_dt.strftime('%Y-%m-%d %H:%M:%S')
     except Exception as e:
         logger.error(f"Vaqtni formatlashda xatolik: {e}")
@@ -1907,7 +1913,9 @@ ADMIN_PAGE = '''
         <h1>📊 Admin Panel</h1>
         <div class="user-info">
             <span><i class='bx bxs-user-circle'></i> {{ username }}</span>
-            <span class="time-badge"><i class='bx bx-time'></i> {{ current_time }}</span>
+            <span class="time-badge" id="uzbekClock">
+                <i class='bx bx-time'></i> <span class="clock-text">{{ current_time }}</span> <small>UZT</small>
+            </span>
             <button class="theme-toggle" id="themeToggle" title="Oq/qora rejim">
                 <i class='bx bx-moon'></i>
             </button>
@@ -1985,42 +1993,58 @@ ADMIN_PAGE = '''
     </div>
 </body>
 <script>
-// Theme toggle funksiyasi - TUZATILGAN
-(function() {
+(function () {
     const themeToggle = document.getElementById('themeToggle');
-    if (!themeToggle) {
-        console.error('Theme toggle topilmadi!');
-        return;
-    }
+    const clockText = document.querySelector('#uzbekClock .clock-text');
 
-    // Saqlangan rejimni yuklash
-    const savedTheme = localStorage.getItem('admin-theme') || 'dark';
-    applyTheme(savedTheme);
-
-    function applyTheme(theme) {
+    function applyTheme(theme, save = true) {
         const dark = theme === 'dark';
         document.body.classList.toggle('light-mode', !dark);
 
-        // Tugma ikonkasini yangilash
-        if (dark) {
-            themeToggle.innerHTML = "<i class='bx bx-sun'></i>";
-            themeToggle.title = 'Oq rejimga o\'tish';
-        } else {
-            themeToggle.innerHTML = "<i class='bx bx-moon'></i>";
-            themeToggle.title = 'Qora rejimga o\'tish';
+        if (themeToggle) {
+            themeToggle.innerHTML = dark
+                ? "<i class='bx bx-sun'></i>"
+                : "<i class='bx bx-moon'></i>";
+            themeToggle.title = dark ? "Oq rejimga o'tish" : "Qora rejimga o'tish";
+            themeToggle.setAttribute('aria-label', themeToggle.title);
         }
 
-        localStorage.setItem('admin-theme', theme);
+        if (save) localStorage.setItem('admin-theme', theme);
     }
 
-    // Tugmani bosganda rejimni almashtirish
-    themeToggle.addEventListener('click', function(event) {
-        event.preventDefault();
-        event.stopPropagation();
+    applyTheme(localStorage.getItem('admin-theme') === 'light' ? 'light' : 'dark', false);
 
-        const isDark = !document.body.classList.contains('light-mode');
-        applyTheme(isDark ? 'dark' : 'light');
-    });
+    if (themeToggle) {
+        themeToggle.addEventListener('click', function (event) {
+            event.preventDefault();
+            event.stopPropagation();
+
+            const next = document.body.classList.contains('light-mode') ? 'dark' : 'light';
+            applyTheme(next);
+
+            themeToggle.classList.remove('theme-pop');
+            void themeToggle.offsetWidth;
+            themeToggle.classList.add('theme-pop');
+        });
+    }
+
+    function updateUzbekClock() {
+        if (!clockText) return;
+        const parts = new Intl.DateTimeFormat('uz-UZ', {
+            timeZone: 'Asia/Tashkent',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false
+        }).formatToParts(new Date());
+
+        const v = {};
+        parts.forEach(p => v[p.type] = p.value);
+        clockText.textContent = `${v.hour}:${v.minute}:${v.second}`;
+    }
+
+    updateUzbekClock();
+    setInterval(updateUzbekClock, 1000);
 })();
 </script>
 </html>
