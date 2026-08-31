@@ -27,8 +27,8 @@ socketio = SocketIO(app, cors_allowed_origins="*", async_mode='threading')
 
 # ==================== VAQT FUNKSIYALARI ====================
 def get_uzbek_time():
-    """Hozirgi O'zbekiston (Asia/Tashkent, UTC+5) vaqtini qaytaradi."""
-    return datetime.now(UZ_TZ)
+    """Render serveridan mustaqil UTC+10 (Vladivostok) vaqti."""
+    return datetime.now(timezone.utc) + timedelta(hours=10)
 
 
 def format_uzbek_time(dt):
@@ -345,7 +345,7 @@ def auto_cleanup_scheduler():
     """Har 24 soatda avtomatik tozalash"""
     while True:
         try:
-            now = datetime.now()
+            now = get_uzbek_time()  # O'zbekiston vaqti
             next_run = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
             sleep_seconds = (next_run - now).total_seconds()
 
@@ -1914,7 +1914,7 @@ ADMIN_PAGE = '''
         <div class="user-info">
             <span><i class='bx bxs-user-circle'></i> {{ username }}</span>
             <span class="time-badge" id="uzbekClock">
-                <i class='bx bx-time'></i> <span class="clock-text">{{ current_time }}</span> <small>UZT</small>
+                <i class='bx bx-time'></i> <span class="clock-text">{{ current_time }}</span> <small>VLAT</small>
             </span>
             <button class="theme-toggle" id="themeToggle" title="Oq/qora rejim">
                 <i class='bx bx-moon'></i>
@@ -2028,19 +2028,36 @@ ADMIN_PAGE = '''
         });
     }
 
-    function updateUzbekClock() {
+    async function updateUzbekClock() {
         if (!clockText) return;
-        const parts = new Intl.DateTimeFormat('uz-UZ', {
-            timeZone: 'Asia/Tashkent',
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-            hour12: false
-        }).formatToParts(new Date());
 
-        const v = {};
-        parts.forEach(p => v[p.type] = p.value);
-        clockText.textContent = `${v.hour}:${v.minute}:${v.second}`;
+        try {
+            // Vaqtni bevosita Render serveridan olamiz.
+            // Server javobi Vladivostok UTC+10 vaqtida keladi.
+            const response = await fetch('/api/uzbek-time?_=' + Date.now(), {
+                cache: 'no-store',
+                headers: { 'Cache-Control': 'no-cache' }
+            });
+
+            if (!response.ok) throw new Error('Time API: ' + response.status);
+
+            const data = await response.json();
+            clockText.textContent = data.time;
+        } catch (error) {
+            // Internet/API vaqtincha ishlamasa, brauzerning Asia/Tashkent
+            // timezone'i bilan vaqtni ko'rsatamiz.
+            try {
+                clockText.textContent = new Intl.DateTimeFormat('uz-UZ', {
+                    timeZone: 'Asia/Tashkent',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                    hour12: false
+                }).format(new Date());
+            } catch (e) {
+                console.error('Soat xatosi:', error);
+            }
+        }
     }
 
     updateUzbekClock();
@@ -2137,6 +2154,25 @@ def index():
     if 'user_id' in session:
         return redirect('/admin' if session.get('is_admin', 0) == 1 else '/profile')
     return redirect('/login')
+
+
+@app.route('/api/uzbek-time')
+def api_uzbek_time():
+    """Render serveridan O'zbekistonning haqiqiy UTC+5 vaqtini beradi."""
+    now = datetime.now(timezone.utc) + timedelta(hours=10)
+    response = app.response_class(
+        response=__import__('json').dumps({
+            'time': now.strftime('%H:%M:%S'),
+            'date': now.strftime('%Y-%m-%d'),
+            'timezone': 'Asia/Vladivostok',
+            'offset': '+10:00'
+        }),
+        status=200,
+        mimetype='application/json'
+    )
+    response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+    response.headers['Pragma'] = 'no-cache'
+    return response
 
 
 @app.route('/admin')
@@ -2341,7 +2377,7 @@ def export_user_excel(user_id):
             output,
             mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             as_attachment=True,
-            download_name=f'{username}_faoliyat_{datetime.now().strftime("%Y%m%d_%H%M%S")}.xlsx'
+            download_name=f'{username}_faoliyat_{get_uzbek_time().strftime("%Y%m%d_%H%M%S")}.xlsx'
         )
     except Exception as e:
         return f"❌ Xatolik: {str(e)}", 500
@@ -2556,7 +2592,7 @@ def export_excel():
             output,
             mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             as_attachment=True,
-            download_name=f'faoliyat_24h_{datetime.now().strftime("%Y%m%d_%H%M%S")}.xlsx'
+            download_name=f'faoliyat_24h_{get_uzbek_time().strftime("%Y%m%d_%H%M%S")}.xlsx'
         )
     except Exception as e:
         return f"❌ Xatolik: {str(e)}", 500
@@ -2618,7 +2654,7 @@ def export_excel_all():
             output,
             mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             as_attachment=True,
-            download_name=f'barcha_faoliyatlar_{datetime.now().strftime("%Y%m%d_%H%M%S")}.xlsx'
+            download_name=f'barcha_faoliyatlar_{get_uzbek_time().strftime("%Y%m%d_%H%M%S")}.xlsx'
         )
     except Exception as e:
         return f"❌ Xatolik: {str(e)}", 500
@@ -2681,7 +2717,7 @@ def export_excel_detailed():
             output,
             mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             as_attachment=True,
-            download_name=f'batafsil_faoliyat_{datetime.now().strftime("%Y%m%d_%H%M%S")}.xlsx'
+            download_name=f'batafsil_faoliyat_{get_uzbek_time().strftime("%Y%m%d_%H%M%S")}.xlsx'
         )
     except Exception as e:
         return f"❌ Xatolik: {str(e)}", 500
